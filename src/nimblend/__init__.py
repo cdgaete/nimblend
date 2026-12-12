@@ -28,6 +28,7 @@ from nimblend.domain import Domain
 from nimblend.frame import combined_dims
 from nimblend.protocol import Array
 from nimblend.sparse import SparseArray, is_canonical, sum_arrays, sum_to_dense
+from nimblend.tables import digest, to_long
 
 __version__ = "0.20261119.0"
 
@@ -38,11 +39,13 @@ __all__ = [
     "EntryBuffer",
     "SparseArray",
     "combined_dims",
+    "digest",
     "from_long",
     "from_dense",
     "is_canonical",
     "sum_arrays",
     "sum_to_dense",
+    "to_long",
     "StoredCoord",
     "ProductCoord",
     "SubsetCoord",

@@ -26,6 +26,7 @@ FOREIGN = (
     "optimi",
     "feasib",
     "nimopt",
+    "nimdustry",
 )
 
 # a name is the tighter rule: prose may say an index matrix is read by row,

@@ -19,6 +19,11 @@ only correct defects of that release, from 0. The releases up to 0.2.2 follow
 
 ## Unreleased
 
+### Added
+
+- `to_long(array)` returns the label of each entry per dimension and the values.
+- `digest(tables)` returns the SHA-256 digest of a mapping of long tables, independent of the file form.
+
 ## 0.20261119.0 - 2026-11-19
 
 ### Added
