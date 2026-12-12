@@ -82,3 +82,16 @@ def test_digest_raises_for_an_invalid_table():
         nb.digest({"a": {"x": np.ones((2, 2))}})
     with pytest.raises(ValueError):
         nb.digest({"a/b": {"x": np.ones(2)}})
+
+
+def test_digest_raises_for_an_unsigned_value_above_the_int64_range():
+    with pytest.raises(ValueError):
+        nb.digest({"a": {"x": np.array([2**63], dtype=np.uint64)}})
+    top = 2**63 - 1
+    assert nb.digest({"a": {"x": np.array([top], dtype=np.uint64)}}) == nb.digest(
+        {"a": {"x": np.array([top], dtype=np.int64)}}
+    )
+
+
+def test_digest_accepts_a_name_with_a_non_ascii_letter():
+    assert re.fullmatch(r"[0-9a-f]{64}", nb.digest({"η": {"Zürich": np.array([1.0])}}))

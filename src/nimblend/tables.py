@@ -13,7 +13,7 @@ from nimblend.sparse import SparseArray
 _ENCODING = 1
 """The number that identifies the byte encoding of a digest."""
 
-_NAMES = re.compile(r"[0-9A-Za-z_.-]+")
+_NAMES = re.compile(r"[\w.-]+")
 """The characters a table name and a field name contain."""
 
 _KINDS = "iufbUMm"
@@ -62,10 +62,11 @@ def _check_tables(
 ) -> dict[str, dict[str, npt.NDArray[Any]]]:
     """Return `tables` as arrays after checking each name, length and dtype.
 
-    Every field is one-dimensional and holds one entry per entry of its
+    Every field is one-dimensional and has one entry per entry of its
     table. Raises TypeError for a field of another dtype. Raises ValueError
     for a name outside the characters a name contains, for a field that is
-    not one-dimensional and for fields of different lengths.
+    not one-dimensional, for fields of different lengths and for an unsigned
+    field with a value above the int64 range.
     """
     checked: dict[str, dict[str, npt.NDArray[Any]]] = {}
     for table, fields in tables.items():
@@ -86,6 +87,13 @@ def _check_tables(
                     f"{where} has dtype {field.dtype}; pass a field of "
                     "integer, float, bool, unicode, datetime64 or timedelta64"
                 )
+            if field.dtype.kind == "u" and field.size:
+                top = int(np.iinfo(np.int64).max)
+                if int(field.max()) > top:
+                    raise ValueError(
+                        f"{where} is unsigned with a value above the int64 "
+                        f"maximum {top}; pass a value of at most {top}"
+                    )
             if count is None:
                 count = field.size
             elif field.size != count:
@@ -137,7 +145,8 @@ def digest(tables: Mapping[str, Mapping[str, npt.ArrayLike]]) -> str:
     of a unicode field, on the width of an integer field or on the file the
     tables are read from. Raises TypeError for a field of another dtype.
     Raises ValueError for a name outside the characters a name contains, for
-    a field that is not one-dimensional and for fields of different lengths.
+    a field that is not one-dimensional, for fields of different lengths and
+    for an unsigned field with a value above the int64 range.
     """
     checked = _check_tables(tables)
     parts = [_count(_ENCODING)]
