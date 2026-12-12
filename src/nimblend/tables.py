@@ -1,8 +1,13 @@
-"""Long tables: the labels and values of an array, and their digest."""
+"""Long tables: the labels and values of an array, their digest and their files."""
 
 import hashlib
+import os
 import re
+import shutil
+import tempfile
+import zipfile
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -21,6 +26,15 @@ _KINDS = "iufbUMm"
 
 _NAN = np.uint64(0x7FF8000000000000).view(np.float64)
 """The bit pattern every NaN is written as."""
+
+_ARCHIVE = ".npz"
+"""The suffix of an archive path; any other path is a directory."""
+
+_NATIVE = frozenset({"s", "ms", "us", "ns"})
+"""The time units that Arrow stores as a timestamp or a duration."""
+
+_DTYPE_KEY = b"nimblend.dtype"
+"""The key of the parquet field metadata that stores a numpy dtype."""
 
 
 def to_long(
@@ -161,3 +175,233 @@ def digest(tables: Mapping[str, Mapping[str, npt.ArrayLike]]) -> str:
             parts.append(_text(tag))
             parts.append(data)
     return hashlib.sha256(b"".join(parts)).hexdigest()
+
+
+def write_tables(
+    path: str | os.PathLike[str],
+    tables: Mapping[str, Mapping[str, npt.ArrayLike]],
+) -> None:
+    """Write a mapping of long tables to an archive or a directory.
+
+    A path that ends in `.npz` is written as one npz archive. Any other path
+    is written as a directory with one `<name>.parquet` file per table.
+    Raises TypeError for a field of another dtype. Raises ValueError for a
+    name outside the characters a name contains, for a field that is not
+    one-dimensional, for fields of different lengths and for an unsigned
+    field with a value above the int64 range. Raises FileExistsError for a
+    directory that has an entry that is not a parquet file. Raises ImportError
+    when pyarrow is not installed and the path is a directory.
+    """
+    checked = _check_tables(tables)
+    target = Path(path)
+    if target.suffix == _ARCHIVE:
+        _write_archive(target, checked)
+    else:
+        _write_directory(target, checked)
+
+
+def read_tables(path: str | os.PathLike[str]) -> dict[str, dict[str, npt.NDArray[Any]]]:
+    """Return every table of an archive or a directory as named fields.
+
+    A path that ends in `.npz` is read as an npz archive. Any other path is
+    read as a directory of parquet files. An integer field is returned as
+    int64 and a unicode field as a numpy unicode array. A datetime64 or
+    timedelta64 field is returned with the unit it was written with. Raises
+    FileNotFoundError for a path that does not exist. Raises ImportError when
+    pyarrow is not installed and the path is a directory. Raises ValueError
+    for a parquet field whose stored dtype is not datetime64 or timedelta64.
+    """
+    target = Path(path)
+    if target.suffix == _ARCHIVE:
+        return _read_archive(target)
+    return _read_directory(target)
+
+
+def _write_archive(
+    target: Path, tables: Mapping[str, Mapping[str, npt.NDArray[Any]]]
+) -> None:
+    """Write one structured array per table into an npz archive."""
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, fields in tables.items():
+            with archive.open(f"{name}.npy", "w") as handle:
+                np.lib.format.write_array(
+                    handle, _record(fields), version=(3, 0), allow_pickle=False
+                )
+
+
+def _read_archive(target: Path) -> dict[str, dict[str, npt.NDArray[Any]]]:
+    """Return every table of an npz archive as named fields."""
+    tables: dict[str, dict[str, npt.NDArray[Any]]] = {}
+    with np.load(target, allow_pickle=False) as archive:
+        for name in archive.files:
+            record = archive[name]
+            tables[name] = {
+                field: _numpy_values(record[field], None)
+                for field in record.dtype.names or ()
+            }
+    return tables
+
+
+def _record(fields: Mapping[str, npt.NDArray[Any]]) -> npt.NDArray[Any]:
+    """Return a structured array with one field per field of a table."""
+    record = np.empty(
+        next(iter(fields.values())).size if fields else 0,
+        dtype=np.dtype([(name, field.dtype) for name, field in fields.items()]),
+    )
+    for name, field in fields.items():
+        record[name] = field
+    return record
+
+
+def _write_directory(
+    target: Path, tables: Mapping[str, Mapping[str, npt.NDArray[Any]]]
+) -> None:
+    """Write one parquet file per table into a directory beside the target."""
+    pa, parquet = _parquet_modules("writing")
+    if target.is_dir():
+        foreign = sorted(
+            entry.name for entry in target.iterdir() if entry.suffix != ".parquet"
+        )
+        if foreign:
+            raise FileExistsError(
+                f"directory {target} has the entries {foreign}; remove them or "
+                "pass another path"
+            )
+    elif target.exists():
+        raise FileExistsError(
+            f"path {target} is a file; pass a path that ends in .npz or a "
+            "directory path"
+        )
+    staging = Path(
+        tempfile.mkdtemp(dir=target.parent, prefix=f".{target.name}-", suffix=".tmp")
+    )
+    try:
+        for name, fields in tables.items():
+            _write_parquet(pa, parquet, staging / f"{name}.parquet", fields)
+        if target.exists():
+            shutil.rmtree(target)
+        staging.rename(target)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def _read_directory(target: Path) -> dict[str, dict[str, npt.NDArray[Any]]]:
+    """Return every table of a directory of parquet files as named fields."""
+    parquet = _parquet_modules("reading")[1]
+    if not target.is_dir():
+        raise FileNotFoundError(
+            f"path {target} is not a directory; pass a path that ends in .npz "
+            "or a directory path"
+        )
+    foreign = sorted(
+        entry.name for entry in target.iterdir() if entry.suffix != ".parquet"
+    )
+    if foreign:
+        raise ValueError(
+            f"directory {target} has the entries {foreign}; remove them or pass "
+            "another path"
+        )
+    return {
+        entry.stem: _read_parquet(parquet, entry) for entry in sorted(target.iterdir())
+    }
+
+
+def _parquet_modules(operation: str) -> tuple[Any, Any]:
+    """Return pyarrow and pyarrow.parquet, or raise ImportError.
+
+    `operation` is "writing" or "reading" and names the operation in the
+    message. Raises ImportError when pyarrow is not installed.
+    """
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as parquet
+    except ImportError:
+        raise ImportError(
+            f"{operation} parquet requires pyarrow; install nimblend[parquet]"
+        ) from None
+    return pa, parquet
+
+
+def _write_parquet(
+    pa: Any, parquet: Any, target: Path, fields: Mapping[str, npt.NDArray[Any]]
+) -> None:
+    """Write one checked table as a parquet file."""
+    built = {name: _parquet_values(pa, field) for name, field in fields.items()}
+    schema = pa.schema(
+        [
+            pa.field(name, values.type, metadata=metadata)
+            for name, (values, metadata) in built.items()
+        ]
+    )
+    table = pa.Table.from_arrays(
+        [values for values, _ in built.values()], schema=schema
+    )
+    parquet.write_table(table, target, compression="zstd")
+
+
+def _parquet_values(
+    pa: Any, field: npt.NDArray[Any]
+) -> tuple[Any, dict[bytes, bytes] | None]:
+    """Return the Arrow array of a checked field and its field metadata."""
+    kind = field.dtype.kind
+    if kind in "iu":
+        return pa.array(np.ascontiguousarray(field, dtype=np.int64)), None
+    if kind == "b":
+        return pa.array(np.ascontiguousarray(field, dtype=np.bool_)), None
+    if kind == "f":
+        return pa.array(np.ascontiguousarray(field, dtype=np.float64)), None
+    if kind == "U":
+        return pa.array(field.astype(str)), None
+    unit = np.datetime_data(field.dtype)[0]
+    values = field if unit in _NATIVE else field.astype(np.int64)
+    return pa.array(values), {_DTYPE_KEY: str(field.dtype).encode()}
+
+
+def _read_parquet(parquet: Any, target: Path) -> dict[str, npt.NDArray[Any]]:
+    """Return the fields of one parquet file as arrays."""
+    table = parquet.read_table(target)
+    fields: dict[str, npt.NDArray[Any]] = {}
+    for name in table.column_names:
+        values = table.column(name).to_numpy(zero_copy_only=False)
+        where = f"field {name!r} at {target}"
+        fields[name] = _numpy_values(
+            values, _stored_dtype(table.schema.field(name).metadata, where)
+        )
+    return fields
+
+
+def _stored_dtype(
+    metadata: Mapping[bytes, bytes] | None, where: str
+) -> np.dtype[Any] | None:
+    """Return the dtype a field metadata stores, or None without one.
+
+    Raises ValueError for a stored dtype that is not datetime64 or
+    timedelta64, and for a metadata value that is not a dtype.
+    """
+    given = (metadata or {}).get(_DTYPE_KEY)
+    if given is None:
+        return None
+    try:
+        dtype = np.dtype(given.decode())
+    except (TypeError, UnicodeDecodeError):
+        dtype = None
+    if dtype is None or dtype.kind not in "Mm":
+        raise ValueError(
+            f"{where} has the metadata {given!r}; store a datetime64 or "
+            "timedelta64 dtype"
+        )
+    return dtype
+
+
+def _numpy_values(
+    values: npt.NDArray[Any], dtype: np.dtype[Any] | None
+) -> npt.NDArray[Any]:
+    """Return a read array as int64, as unicode, or as the dtype it stores."""
+    if dtype is not None:
+        return values.astype(dtype)
+    if values.dtype.kind in "iu":
+        return values.astype(np.int64)
+    if values.dtype.kind == "O":
+        return np.asarray(values, dtype=str)
+    return values

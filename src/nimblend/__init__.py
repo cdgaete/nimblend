@@ -6,7 +6,8 @@ label column per dimension and one value column. `sum_arrays` adds several
 arrays over one frame in one merge. `sum_to_dense` adds them into one numpy
 array. A `Domain` is a set of coordinates over a tuple of dimensions.
 `combined_dims` returns the dimensions of a binary result from the dimensions
-of the two operands.
+of the two operands. `write_tables` and `read_tables` store long tables as one
+npz archive or as a directory of parquet files.
 """
 
 from collections.abc import Iterable, Mapping
@@ -28,7 +29,7 @@ from nimblend.domain import Domain
 from nimblend.frame import combined_dims
 from nimblend.protocol import Array
 from nimblend.sparse import SparseArray, is_canonical, sum_arrays, sum_to_dense
-from nimblend.tables import digest, to_long
+from nimblend.tables import digest, read_tables, to_long, write_tables
 
 __version__ = "0.20261119.0"
 
@@ -43,9 +44,11 @@ __all__ = [
     "from_long",
     "from_dense",
     "is_canonical",
+    "read_tables",
     "sum_arrays",
     "sum_to_dense",
     "to_long",
+    "write_tables",
     "StoredCoord",
     "ProductCoord",
     "SubsetCoord",
