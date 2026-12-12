@@ -1,3 +1,4 @@
+import pathlib
 import subprocess
 import sys
 
@@ -68,6 +69,41 @@ def test_a_directory_with_another_file_raises(tmp_path):
     with pytest.raises(FileExistsError):
         nb.write_tables(tmp_path / "t", {"a": table()})
     assert (tmp_path / "t" / "notes.txt").read_text() == "keep"
+
+
+def test_a_failed_rename_keeps_the_earlier_directory(tmp_path, monkeypatch):
+    target = tmp_path / "t"
+    nb.write_tables(target, {"a": table()})
+    rename = pathlib.Path.rename
+    failed = []
+
+    def rename_to_target_once(self, destination):
+        if not failed and pathlib.Path(destination) == target:
+            failed.append(destination)
+            raise OSError("rename failed")
+        return rename(self, destination)
+
+    monkeypatch.setattr(pathlib.Path, "rename", rename_to_target_once)
+    with pytest.raises(OSError):
+        nb.write_tables(target, {"b": table()})
+    monkeypatch.undo()
+    assert list(nb.read_tables(target)) == ["a"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["t"]
+
+
+def test_a_failed_archive_write_keeps_the_earlier_archive(tmp_path, monkeypatch):
+    target = tmp_path / "t.npz"
+    nb.write_tables(target, {"a": table()})
+
+    def write_array(*args, **kwargs):
+        raise OSError("write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np.lib.format, "write_array", write_array)
+        with pytest.raises(OSError):
+            nb.write_tables(target, {"b": table()})
+    assert list(nb.read_tables(target)) == ["a"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["t.npz"]
 
 
 @pytest.mark.parametrize("bad", ["", "a/b", "a b", "../a"])

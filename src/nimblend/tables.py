@@ -221,12 +221,22 @@ def _write_archive(
     target: Path, tables: Mapping[str, Mapping[str, npt.NDArray[Any]]]
 ) -> None:
     """Write one structured array per table into an npz archive."""
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, fields in tables.items():
-            with archive.open(f"{name}.npy", "w") as handle:
-                np.lib.format.write_array(
-                    handle, _record(fields), version=(3, 0), allow_pickle=False
-                )
+    descriptor, temporary = tempfile.mkstemp(
+        dir=target.parent, prefix=f".{target.name}-", suffix=".tmp"
+    )
+    os.close(descriptor)
+    written = Path(temporary)
+    try:
+        with zipfile.ZipFile(written, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, fields in tables.items():
+                with archive.open(f"{name}.npy", "w") as handle:
+                    np.lib.format.write_array(
+                        handle, _record(fields), version=(3, 0), allow_pickle=False
+                    )
+        os.replace(written, target)
+    except BaseException:
+        written.unlink(missing_ok=True)
+        raise
 
 
 def _read_archive(target: Path) -> dict[str, dict[str, npt.NDArray[Any]]]:
@@ -275,15 +285,25 @@ def _write_directory(
     staging = Path(
         tempfile.mkdtemp(dir=target.parent, prefix=f".{target.name}-", suffix=".tmp")
     )
+    earlier: Path | None = None
     try:
         for name, fields in tables.items():
             _write_parquet(pa, parquet, staging / f"{name}.parquet", fields)
         if target.exists():
-            shutil.rmtree(target)
+            reserved = tempfile.mkdtemp(
+                dir=target.parent, prefix=f".{target.name}-", suffix=".tmp"
+            )
+            Path(reserved).rmdir()
+            target.rename(reserved)
+            earlier = Path(reserved)
         staging.rename(target)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
+        if earlier is not None:
+            earlier.rename(target)
         raise
+    if earlier is not None:
+        shutil.rmtree(earlier, ignore_errors=True)
 
 
 def _read_directory(target: Path) -> dict[str, dict[str, npt.NDArray[Any]]]:
@@ -310,8 +330,8 @@ def _read_directory(target: Path) -> dict[str, dict[str, npt.NDArray[Any]]]:
 def _parquet_modules(operation: str) -> tuple[Any, Any]:
     """Return pyarrow and pyarrow.parquet, or raise ImportError.
 
-    `operation` is "writing" or "reading" and names the operation in the
-    message. Raises ImportError when pyarrow is not installed.
+    `operation` is "writing" or "reading"; the message contains it. Raises
+    ImportError when pyarrow is not installed.
     """
     try:
         import pyarrow as pa
