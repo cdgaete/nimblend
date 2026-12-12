@@ -1,3 +1,4 @@
+import hashlib
 import re
 
 import numpy as np
@@ -95,3 +96,58 @@ def test_digest_raises_for_an_unsigned_value_above_the_int64_range():
 
 def test_digest_accepts_a_name_with_a_non_ascii_letter():
     assert re.fullmatch(r"[0-9a-f]{64}", nb.digest({"η": {"Zürich": np.array([1.0])}}))
+
+
+def test_digest_with_a_document_combines_the_document_and_the_tables():
+    tables = {"a": {"x": np.array([1.0])}}
+    document = {"b": [1, 2.5, "c"], "a": {"k": None, "t": True}}
+    text = '{"a":{"k":null,"t":true},"b":[1,2.5,"c"]}'
+    expected = hashlib.sha256((text + nb.digest(tables)).encode()).hexdigest()
+    assert nb.digest(tables, document=document) == expected
+
+
+def test_digest_without_a_document_is_unchanged():
+    tables = {"a": {"x": np.array([1.0])}}
+    assert nb.digest(tables) == nb.digest(tables, document=None)
+
+
+def test_a_document_digest_normalizes_zero_numpy_scalars_and_tuples():
+    tables = {"a": {"x": np.array([1.0])}}
+    base = nb.digest(tables, document={"v": 0.0, "n": 3, "s": [1, 2]})
+    assert (
+        nb.digest(tables, document={"v": -0.0, "n": np.int64(3), "s": (1, 2)}) == base
+    )
+    assert (
+        nb.digest(tables, document={"v": np.float64(-0.0), "n": 3, "s": [1, 2]}) == base
+    )
+
+
+def test_a_document_digest_does_not_depend_on_key_order():
+    tables = {"a": {"x": np.array([1.0])}}
+    assert nb.digest(tables, document={"a": 1, "b": 2}) == nb.digest(
+        tables, document={"b": 2, "a": 1}
+    )
+
+
+def test_a_document_digest_changes_with_the_document():
+    tables = {"a": {"x": np.array([1.0])}}
+    assert nb.digest(tables, document={"a": 1}) != nb.digest(tables, document={"a": 2})
+    assert nb.digest(tables, document={"a": 1}) != nb.digest(tables)
+
+
+def test_a_document_digest_writes_nan_and_infinity():
+    tables = {"a": {"x": np.array([1.0])}}
+    assert re.fullmatch(
+        r"[0-9a-f]{64}",
+        nb.digest(tables, document={"v": float("nan"), "w": float("inf")}),
+    )
+
+
+def test_a_document_digest_raises_for_an_invalid_document():
+    tables = {"a": {"x": np.array([1.0])}}
+    with pytest.raises(TypeError, match="1"):
+        nb.digest(tables, document={1: 0})
+    with pytest.raises(TypeError, match="object"):
+        nb.digest(tables, document={"a": object()})
+    with pytest.raises(TypeError):
+        nb.digest(tables, document=[1, 2])

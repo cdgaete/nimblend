@@ -22,7 +22,7 @@ only correct defects of that release, from 0. The releases up to 0.2.2 follow
 ### Added
 
 - `to_long(array)` returns the label of each entry per dimension and the values.
-- `digest(tables)` returns the SHA-256 digest of a mapping of long tables, independent of the file form.
+- `digest(tables, document=None)` returns the SHA-256 digest of a mapping of long tables and, with a `document`, of the canonical JSON of the document, independent of the file form.
 - `write_tables(path, tables)` writes long tables as one npz archive or as a directory of parquet files, and `read_tables(path)` returns them.
 - The extra `parquet` installs pyarrow, which the directory form requires.
 

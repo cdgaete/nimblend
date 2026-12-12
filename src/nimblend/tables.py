@@ -1,6 +1,7 @@
 """Long tables: the labels and values of an array, their digest and their files."""
 
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -150,8 +151,46 @@ def _field_bytes(field: npt.NDArray[Any]) -> tuple[str, bytes]:
     return tag, np.ascontiguousarray(field.astype(np.int64), dtype="<i8").tobytes()
 
 
-def digest(tables: Mapping[str, Mapping[str, npt.ArrayLike]]) -> str:
-    """Return the SHA-256 hex digest of a mapping of long tables.
+_JSON = (str, int, float, bool, type(None))
+"""The types `json.dumps` writes as themselves."""
+
+
+def _canonical(value: Any) -> Any:
+    """Return a value as canonical JSON, with a float zero as 0.0.
+
+    A mapping is returned as a dict, a list or a tuple as a list, a numpy
+    scalar as its `.item()` and a float equal to zero as `0.0`. Raises
+    TypeError for a mapping key that is not a string and for a value that is
+    not one of str, int, float, bool, None, a mapping, a list or a tuple.
+    """
+    if isinstance(value, Mapping):
+        converted: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(
+                    f"document key {key!r} is not a string; pass a key of type str"
+                )
+            converted[key] = _canonical(item)
+        return converted
+    if isinstance(value, (list, tuple)):
+        return [_canonical(item) for item in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and value == 0.0:
+        return 0.0
+    if not isinstance(value, _JSON):
+        raise TypeError(
+            f"document value of type {type(value).__name__} is not "
+            "JSON-compatible; pass a value json.dumps writes"
+        )
+    return value
+
+
+def digest(
+    tables: Mapping[str, Mapping[str, npt.ArrayLike]],
+    document: Mapping[str, Any] | None = None,
+) -> str:
+    """Return the SHA-256 hex digest of long tables and of a document.
 
     Every table is encoded in ascending name order, with its name, its field
     count and its entry count, then each field in field order with its name,
@@ -161,11 +200,37 @@ def digest(tables: Mapping[str, Mapping[str, npt.ArrayLike]]) -> str:
     Raises ValueError for a name outside the characters a name contains, for
     a field that is not one-dimensional, for fields of different lengths and
     for an unsigned field with a value above the int64 range.
+
+    `document` is a mapping or None. With a mapping, the digest is computed from
+    the canonical JSON of the document and the digest of the tables, in that
+    order: keys in ascending order, a tuple as a list, a numpy scalar as its
+    Python value and a float zero as `0.0`. Raises TypeError for a `document`
+    that is not a mapping, for a key that is not a string and for a value
+    `json.dumps` does not write.
     """
     checked = _check_tables(tables)
+    tables_digest = _digest_tables(checked)
+    if document is None:
+        return tables_digest
+    if not isinstance(document, Mapping):
+        raise TypeError(
+            f"document is of type {type(document).__name__}; pass a mapping or None"
+        )
+    text = json.dumps(
+        _canonical(document),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256((text + tables_digest).encode()).hexdigest()
+
+
+def _digest_tables(tables: Mapping[str, Mapping[str, npt.NDArray[Any]]]) -> str:
+    """Return the SHA-256 hex digest of a mapping of checked tables."""
     parts = [_count(_ENCODING)]
-    for table in sorted(checked):
-        fields = checked[table]
+    for table in sorted(tables):
+        fields = tables[table]
         parts.append(_text(table))
         parts.append(_count(len(fields)))
         parts.append(_count(next(iter(fields.values())).size if fields else 0))
