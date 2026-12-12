@@ -3,8 +3,8 @@
 import hashlib
 import os
 import re
+import secrets
 import shutil
-import tempfile
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -221,18 +221,15 @@ def _write_archive(
     target: Path, tables: Mapping[str, Mapping[str, npt.NDArray[Any]]]
 ) -> None:
     """Write one structured array per table into an npz archive."""
-    descriptor, temporary = tempfile.mkstemp(
-        dir=target.parent, prefix=f".{target.name}-", suffix=".tmp"
-    )
-    os.close(descriptor)
-    written = Path(temporary)
+    written = _temporary(target)
     try:
-        with zipfile.ZipFile(written, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name, fields in tables.items():
-                with archive.open(f"{name}.npy", "w") as handle:
-                    np.lib.format.write_array(
-                        handle, _record(fields), version=(3, 0), allow_pickle=False
-                    )
+        with open(written, "xb") as written_file:
+            with zipfile.ZipFile(written_file, "w", zipfile.ZIP_DEFLATED) as archive:
+                for name, fields in tables.items():
+                    with archive.open(f"{name}.npy", "w") as entry:
+                        np.lib.format.write_array(
+                            entry, _record(fields), version=(3, 0), allow_pickle=False
+                        )
         os.replace(written, target)
     except BaseException:
         written.unlink(missing_ok=True)
@@ -282,20 +279,16 @@ def _write_directory(
             f"path {target} is a file; pass a path that ends in .npz or a "
             "directory path"
         )
-    staging = Path(
-        tempfile.mkdtemp(dir=target.parent, prefix=f".{target.name}-", suffix=".tmp")
-    )
+    staging = _temporary(target)
+    staging.mkdir()
     earlier: Path | None = None
     try:
         for name, fields in tables.items():
             _write_parquet(pa, parquet, staging / f"{name}.parquet", fields)
         if target.exists():
-            reserved = tempfile.mkdtemp(
-                dir=target.parent, prefix=f".{target.name}-", suffix=".tmp"
-            )
-            Path(reserved).rmdir()
+            reserved = _temporary(target)
             target.rename(reserved)
-            earlier = Path(reserved)
+            earlier = reserved
         staging.rename(target)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -304,6 +297,11 @@ def _write_directory(
         raise
     if earlier is not None:
         shutil.rmtree(earlier, ignore_errors=True)
+
+
+def _temporary(target: Path) -> Path:
+    """Return an unused path beside the target for a temporary file or directory."""
+    return target.parent / f".{target.name}-{secrets.token_hex(8)}.tmp"
 
 
 def _read_directory(target: Path) -> dict[str, dict[str, npt.NDArray[Any]]]:

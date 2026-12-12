@@ -1,4 +1,6 @@
+import os
 import pathlib
+import stat
 import subprocess
 import sys
 
@@ -104,6 +106,21 @@ def test_a_failed_archive_write_keeps_the_earlier_archive(tmp_path, monkeypatch)
             nb.write_tables(target, {"b": table()})
     assert list(nb.read_tables(target)) == ["a"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["t.npz"]
+
+
+@pytest.mark.parametrize("name", FORMS)
+def test_the_target_has_the_mode_of_a_created_file_or_directory(tmp_path, name):
+    target = tmp_path / name
+    reference = tmp_path / ("ref.npz" if name == "t.npz" else "refdir")
+    if name == "t.npz":
+        reference.touch()
+    else:
+        reference.mkdir()
+    expected = stat.S_IMODE(os.stat(reference).st_mode)
+    nb.write_tables(target, {"a": table()})
+    assert stat.S_IMODE(os.stat(target).st_mode) == expected
+    nb.write_tables(target, {"a": table()})
+    assert stat.S_IMODE(os.stat(target).st_mode) == expected
 
 
 @pytest.mark.parametrize("bad", ["", "a/b", "a b", "../a"])
