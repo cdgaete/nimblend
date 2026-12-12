@@ -31,7 +31,7 @@ from nimblend.protocol import Array
 from nimblend.sparse import SparseArray, is_canonical, sum_arrays, sum_to_dense
 from nimblend.tables import digest, read_tables, to_long, write_tables
 
-__version__ = "0.20261119.0"
+__version__ = "0.20261212.0"
 
 __all__ = [
     "Array",

@@ -19,6 +19,8 @@ only correct defects of that release, from 0. The releases up to 0.2.2 follow
 
 ## Unreleased
 
+## 0.20261212.0 - 2026-12-12
+
 ### Added
 
 - `to_long(array)` returns the label of each entry per dimension and the values.
